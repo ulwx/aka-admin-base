@@ -22,6 +22,7 @@ public class AkaAdminBaseConfiguration {
     public F1LogFilter f1LogFilter(BeanGet beanGet){
         return new F1LogFilter();
     }
+
     @Bean
     public DelegatingFilterProxyRegistrationBean f1LogFilterBean(){
         DelegatingFilterProxyRegistrationBean registrationBean=
@@ -35,6 +36,7 @@ public class AkaAdminBaseConfiguration {
     public F2DebugFilter f2DebugFilter(BeanGet beanGet){
         return new F2DebugFilter(beanGet);
     }
+
     @Bean
     public DelegatingFilterProxyRegistrationBean f2DebugFilterBean(){
         DelegatingFilterProxyRegistrationBean registrationBean=
@@ -73,6 +75,7 @@ public class AkaAdminBaseConfiguration {
         registrationBean.setOrder(13);//设置顺序
         return registrationBean;
     }
+
 
 }
 
