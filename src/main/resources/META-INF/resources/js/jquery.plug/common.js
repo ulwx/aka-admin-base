@@ -1352,3 +1352,191 @@ function escapeJquery(srcString) {
 
 	return escapseResult;
 }
+
+
+
+
+/* ============================================================
+ * FeeKeywordFilter —— 智能收费关键词过滤器（纯 JS）
+ * 支持多币种、复合表达式、收费关键词+金额组合过滤
+ FeeKeywordFilter.ultimateFilterFeeContent("转账手续费5美元，请及时处理");
+// → "转账手续费，请及时处理"
+FeeKeywordFilter.ultimateFilterFeeContent("RMB100元服务费，USD200元运费");
+// → "服务费，运费"
+FeeKeywordFilter.addCustomCurrency("CHF", ["瑞士法郎", "CHF", "Fr"]);
+ * ============================================================ */
+(function (global) {
+	"use strict";
+
+	/* ---------- 币种词表 ---------- */
+	const CURRENCY_PATTERNS = new Map([
+		["USD", ["美元", "USD", "US$", "$"]],
+		["CNY", ["人民币", "元", "￥", "RMB"]],
+		["JPY", ["日元", "JPY", "¥", "円"]],
+		["EUR", ["欧元", "EUR", "€"]],
+		["GBP", ["英镑", "GBP", "£", "镑"]],
+		["AUD", ["澳元", "AUD", "A$"]],
+		["CAD", ["加元", "CAD", "C$"]],
+		["HKD", ["港币", "港元", "HKD", "HK$"]],
+		["SGD", ["新加坡元", "SGD", "S$"]],
+		["KRW", ["韩元", "KRW", "₩"]],
+		["THB", ["泰铢", "THB", "฿"]],
+		["RUB", ["卢布", "RUB", "₽"]],
+		["INR", ["印度卢比", "INR", "₹"]],
+	]);
+
+	/* ---------- 收费关键词 ---------- */
+	const FEE_KEYWORDS = [
+		"收费", "费用", "手续费", "服务费", "管理费", "转账费", "汇款费",
+		"运费", "物流费", "快递费", "包装费", "保险费", "关税", "税费",
+	];
+
+	/* ---------- 正则转义 ---------- */
+	const regexQuote = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+	/* ---------- 过滤器 ---------- */
+	const FeeKeywordFilter = {
+		/**
+		 * 终极过滤入口
+		 * @param {string} text
+		 * @returns {string}
+		 */
+		ultimateFilterFeeContent(text) {
+			if (text == null || text.trim() === "") return text;
+
+			let t = text;
+
+			// 1. 复合货币表达式（如"人民币50元"、"300美元元"）
+			t = this.filterCompoundCurrencyExpressions(t);
+
+			// 2. 数字+币种 / 币种+数字（按币种长度降序）
+			const sorted = this.getCurrenciesSortedByLength();
+			for (const cur of sorted) {
+				t = t.replace(new RegExp("\\d+\\s*" + regexQuote(cur), "g"), "");
+				t = t.replace(new RegExp(regexQuote(cur) + "\\s*\\d+", "g"), "");
+			}
+
+			// 3. 收费关键词 + 金额 + 币种
+			for (const fee of FEE_KEYWORDS) {
+				for (const cur of sorted) {
+					t = t.replace(new RegExp(regexQuote(fee) + "\\s*\\d+\\s*" + regexQuote(cur), "g"), "");
+					t = t.replace(new RegExp(regexQuote(fee) + "\\s*" + regexQuote(cur) + "\\s*\\d+", "g"), "");
+				}
+			}
+
+			// 4. 单词边界精确匹配
+			t = this.preciseFilterWithWordBoundary(t);
+
+			// 5. 补漏的单个"元"
+			t = this.filterRemainingCurrencyUnits(t);
+
+			// 6. 清理
+			return this.cleanUpText(t);
+		},
+
+		/** 处理复合货币表达式（币种+数字+币种、数字+币种+币种、币种+币种+数字） */
+		filterCompoundCurrencyExpressions(text) {
+			let t = text;
+			const all = this.getAllCurrencyUnits();
+
+			// 币种1 + 数字 + 币种2
+			for (const c1 of all) {
+				for (const c2 of all) {
+					if (c1 === c2) continue;
+					t = t.replace(new RegExp(regexQuote(c1) + "\\s*\\d+\\s*" + regexQuote(c2), "g"), "");
+					t = t.replace(new RegExp(regexQuote(c1) + "\\s*\\d+\\s*" + regexQuote(c2) + "\\s*\\d+", "g"), "");
+				}
+			}
+			// 数字 + 币种1 + 币种2
+			for (const c1 of all) {
+				for (const c2 of all) {
+					if (c1 === c2) continue;
+					t = t.replace(new RegExp("\\d+\\s*" + regexQuote(c1) + "\\s*" + regexQuote(c2), "g"), "");
+				}
+			}
+			// 币种1 + 币种2 + 数字
+			for (const c1 of all) {
+				for (const c2 of all) {
+					if (c1 === c2) continue;
+					t = t.replace(new RegExp(regexQuote(c1) + "\\s*" + regexQuote(c2) + "\\s*\\d+", "g"), "");
+				}
+			}
+
+			// 常见代码 + 数字 + 元 的特定组合
+			const specifics = [
+				"RMB\\s*\\d+\\s*元", "\\d+\\s*RMB\\s*元",
+				"USD\\s*\\d+\\s*元", "\\d+\\s*USD\\s*元",
+				"EUR\\s*\\d+\\s*元", "\\d+\\s*EUR\\s*元",
+				"GBP\\s*\\d+\\s*元", "\\d+\\s*GBP\\s*元",
+				"JPY\\s*\\d+\\s*元", "\\d+\\s*JPY\\s*元",
+			];
+			for (const p of specifics) t = t.replace(new RegExp(p, "g"), "");
+
+			return t;
+		},
+
+		/** 获取所有币种匹配词（去重） */
+		getAllCurrencyUnits() {
+			const set = new Set();
+			for (const list of CURRENCY_PATTERNS.values()) for (const c of list) set.add(c);
+			return [...set];
+		},
+
+		/** 获取按长度降序的币种匹配词，长词优先 */
+		getCurrenciesSortedByLength() {
+			const all = [];
+			for (const list of CURRENCY_PATTERNS.values()) for (const c of list) all.push(c);
+			return all.sort((a, b) => b.length - a.length);
+		},
+
+		/** 使用 \b 边界过滤，避免误伤含币种字母的普通单词 */
+		preciseFilterWithWordBoundary(text) {
+			let t = text;
+			for (const list of CURRENCY_PATTERNS.values()) {
+				for (const cur of list) {
+					t = t.replace(new RegExp("\\d+\\s*\\b" + regexQuote(cur) + "\\b", "g"), "");
+					t = t.replace(new RegExp("\\b" + regexQuote(cur) + "\\b\\s*\\d+", "g"), "");
+				}
+			}
+			for (const fee of FEE_KEYWORDS) {
+				for (const list of CURRENCY_PATTERNS.values()) {
+					for (const cur of list) {
+						t = t.replace(new RegExp("\\b" + regexQuote(fee) + "\\b\\s*\\d+\\s*\\b" + regexQuote(cur) + "\\b", "g"), "");
+						t = t.replace(new RegExp("\\b" + regexQuote(fee) + "\\b\\s*\\b" + regexQuote(cur) + "\\b\\s*\\d+", "g"), "");
+					}
+				}
+			}
+			return t;
+		},
+
+		/** 补漏：数字+元 / 元+数字 */
+		filterRemainingCurrencyUnits(text) {
+			return text.replace(/\d+\s*元/g, "").replace(/元\s*\d+/g, "");
+		},
+
+		/** 文本清理 */
+		cleanUpText(text) {
+			return text
+				.replace(/，\s*，/g, "，")
+				.replace(/；\s*；/g, "；")
+				.replace(/,\s*,/g, ",")
+				.replace(/\[\s*\]/g, "")
+				.replace(/\s+/g, " ")
+				.trim();
+		},
+
+		/** 获取支持的币种代码 */
+		getSupportedCurrencies() {
+			return [...CURRENCY_PATTERNS.keys()];
+		},
+
+		/** 添加自定义币种 */
+		addCustomCurrency(code, patterns) {
+			CURRENCY_PATTERNS.set(code, patterns);
+		},
+	};
+
+	/* ---------- 暴露到全局 ---------- */
+	global.FeeKeywordFilter = FeeKeywordFilter;
+
+})(window);
